@@ -584,7 +584,7 @@
       <div class="sw x">C</div>
     </div>
     <p data-explain-off>Nach 7 Versuchen endet die Partie.</p>
-    <p data-explain hidden>Du gewinnst, sobald nur noch <strong>genau ein Kandidatenwort</strong> übrig ist. Du musst es nicht selbst eingegeben haben. Nach 7 Versuchen ist Schluss.</p>
+    <p data-explain hidden>Du gewinnst, wenn du das letzte übrige <strong>Kandidatenwort selbst eingibst</strong>. Es reicht nicht, dass nur noch eines übrig ist. Nach 7 Versuchen ist Schluss.</p>
     <p data-explain hidden>Gibt es mehrere gleich große Teilmengen, entscheidet ein tagesabhängiger Zufall. So ist jede Tagespartie anders, obwohl kein Wort vorher feststeht.</p>
     <p class="small" data-explain-off>Wortschatz: <span id="helpAllCount">…</span> deutsche Fünf-Buchstaben-Wörter (a–z; Umlaute als ae/oe/ue, ß als ss). Quelle: freie MIT-lizenzierte Wortliste.</p>
     <p class="small" data-explain hidden>Davon sind <span id="helpCandCount">…</span> Wörter kuratierte Kandidaten; als Versuch ist der gesamte Wortschatz erlaubt. Quelle: freie MIT-lizenzierte Wortliste.</p>
@@ -758,9 +758,9 @@
     state.guesses.push({ word, pattern: response.pattern });
     state.candidates = response.group;
 
-    if (state.candidates.length === 1) {
+    if (state.candidates.length === 1 && word === state.candidates[0]) {
       state.status = "won";
-      state.finalWord = state.candidates[0];
+      state.finalWord = word;
     } else if (state.guesses.length >= MAX_GUESSES) {
       state.status = "lost";
       state.finalWord = null;
@@ -1151,6 +1151,9 @@
     save();
     render({ animateRow: row });
     updateHud();
+    if (state.status === "playing" && explainMode && state.candidates.length === 1) {
+      setMessage("Nur noch ein Kandidat – gib ihn jetzt ein.");
+    }
 
     inputLocked = true;
     setTimeout(() => { inputLocked = false; }, 850);
