@@ -317,6 +317,11 @@
     cursor: pointer;
     padding: 0;
   }
+  #ghostTell {
+    font-size: .95rem;
+    line-height: 1;
+    cursor: default;
+  }
   .modal {
     position: fixed;
     inset: 0;
@@ -561,6 +566,7 @@
   </main>
   <footer>
     <span id="footerInfo"></span>
+    <span id="ghostTell" title="Ich war das nicht." role="img" aria-label="Unschuldig" hidden>😇</span>
     <button id="statsBtn" type="button">Statistik</button>
     <button id="settingsBtn" type="button">Einstellungen</button>
     <button id="helpBtn2" type="button">Spielregeln</button>
@@ -572,7 +578,7 @@
     <button class="modal-close" id="helpClose" type="button" aria-label="Schließen">×</button>
     <h2 id="helpTitle">So funktioniert’s</h2>
     <p data-explain-off>Ein tägliches Worträtsel mit 7 Versuchen. Nach jedem Versuch zeigen die Farben, wie nah du dran bist.</p>
-    <p data-explain hidden><strong>Es gibt kein vorab festgelegtes Lösungswort.</strong> Nach jedem Versuch schaut das Spiel, welche Wörter noch zu allen bisherigen Hinweisen passen – und behält davon die <strong>größtmögliche Teilmenge</strong>. Es gibt dir also immer die am wenigsten hilfreiche Rückmeldung, die noch möglich ist.</p>
+    <p data-explain hidden><strong>Es gibt kein vorab festgelegtes Lösungswort.</strong> Nach jedem Versuch schaut das Spiel, welche Wörter noch zu allen bisherigen Hinweisen passen – und behält davon <strong>meist die größtmögliche Teilmenge</strong>. Nur beim ersten Hinweis wählt es bewusst aus mehreren großen Gruppen, damit nicht jeden Tag dasselbe Muster erscheint. Es gibt dir also fast immer die am wenigsten hilfreiche Rückmeldung, die noch möglich ist.</p>
     <ul>
       <li><strong>Grün:</strong> Buchstabe ist an der richtigen Stelle.</li>
       <li><strong>Gelb:</strong> Buchstabe kommt im Wort vor, aber an einer anderen Stelle.</li>
@@ -583,9 +589,10 @@
       <div class="sw y">B</div>
       <div class="sw x">C</div>
     </div>
+    <p>Jeder neue Versuch muss zu allen bisherigen Hinweisen passen. Widerspricht er ihnen, wird er abgelehnt und verbraucht keinen Versuch.</p>
     <p data-explain-off>Nach 7 Versuchen endet die Partie.</p>
     <p data-explain hidden>Du gewinnst, wenn du das letzte übrige <strong>Kandidatenwort selbst eingibst</strong>. Es reicht nicht, dass nur noch eines übrig ist. Nach 7 Versuchen ist Schluss.</p>
-    <p data-explain hidden>Gibt es mehrere gleich große Teilmengen, entscheidet ein tagesabhängiger Zufall. So ist jede Tagespartie anders, obwohl kein Wort vorher feststeht.</p>
+    <p data-explain hidden>Beim ersten Hinweis und bei gleich großen Teilmengen entscheidet ein tagesabhängiger Zufall. So ist jede Tagespartie anders, obwohl kein Wort vorher feststeht.</p>
     <p class="small" data-explain-off>Wortschatz: <span id="helpAllCount">…</span> deutsche Fünf-Buchstaben-Wörter (a–z; Umlaute als ae/oe/ue, ß als ss). Quelle: freie MIT-lizenzierte Wortliste.</p>
     <p class="small" data-explain hidden>Davon sind <span id="helpCandCount">…</span> Wörter kuratierte Kandidaten; als Versuch ist der gesamte Wortschatz erlaubt. Quelle: freie MIT-lizenzierte Wortliste.</p>
     <button class="primary" id="helpStart" type="button">Los geht’s</button>
@@ -621,6 +628,18 @@
       <input type="checkbox" id="explainToggle" role="switch">
       <span class="track" aria-hidden="true"></span>
     </label>
+    <label class="switch">
+      <span class="switch-text">
+        <strong>Unfaire Pausen-Hinweise</strong>
+        <span>Verändert frühere Hinweise gelegentlich, wenn der Tab nicht sichtbar ist, das Fenster den Fokus verliert oder eine Weile niemand interagiert.</span>
+      </span>
+      <input type="checkbox" id="ghostToggle" role="switch">
+      <span class="track" aria-hidden="true"></span>
+    </label>
+    <div id="ghostTestWrap" hidden>
+      <button class="ghost" id="ghostTest" type="button">Ghostmode jetzt auslösen</button>
+      <p class="small" id="ghostTestStatus"></p>
+    </div>
     <button class="primary" id="settingsDone" type="button">Fertig</button>
   </div>
 </div>
@@ -697,6 +716,18 @@
     ];
   }
 
+  function patternFromDigits(digits) {
+    return digits[0] * 81 + digits[1] * 27 + digits[2] * 9 + digits[3] * 3 + digits[4];
+  }
+
+  function hasYellowE(guess, pattern) {
+    const digits = patternDigits(pattern);
+    for (let i = 0; i < 5; i++) {
+      if (guess[i] === "e" && digits[i] === 1) return true;
+    }
+    return false;
+  }
+
   // Kleiner, stabiler Hash für die tagesabhängige Auflösung von Gleichständen.
   function hash32(text) {
     let h = 2166136261 >>> 0;
@@ -714,14 +745,41 @@
 
   // Die eigentliche Spielregel: Alle Kandidaten nach dem Muster des
   // Versuchs gruppieren und die größte Gruppe behalten. Bei Gleichstand
-  // entscheidet der Tages-Hash.
-  function responseFor(guess, candidates, dateKey) {
+  // entscheidet der Tages-Hash. Beim ersten Versuch wird bewusst aus
+  // mehreren großen Gruppen gewählt, damit der Einstieg variiert.
+  function responseFor(guess, candidates, dateKey, first = false) {
     const groups = new Map();
     for (const candidate of candidates) {
       const pattern = patternOf(guess, candidate);
       let group = groups.get(pattern);
       if (!group) groups.set(pattern, group = []);
       group.push(candidate);
+    }
+
+    if (first && groups.size > 1) {
+      const list = [];
+      for (const [pattern, group] of groups) list.push({ pattern, group });
+      list.sort((a, b) => b.group.length - a.group.length || a.pattern - b.pattern);
+      const maxSize = list[0].group.length;
+      const pool = list.filter((entry, index) => {
+        if (index === 0) return true;
+        if (entry.group.length >= maxSize * 0.5) return true;
+        return index === 1 && entry.group.length >= Math.max(2, maxSize * 0.05);
+      });
+      // Gegen die gelbe-E-Monotonie: Sind alle bisherigen Optionen gelb-E,
+      // kommen die zwei größten Gruppen ohne gelbes E dazu.
+      if (pool.every((entry) => hasYellowE(guess, entry.pattern))) {
+        let added = 0;
+        for (const entry of list) {
+          if (entry.group.length < Math.max(2, maxSize * 0.25)) break;
+          if (hasYellowE(guess, entry.pattern)) continue;
+          pool.push(entry);
+          added++;
+          if (added >= 2) break;
+        }
+      }
+      const best = pool[hash32(dateKey + "|first|" + guess) % pool.length];
+      return { pattern: best.pattern, group: best.group, score: 0 };
     }
 
     let best = null;
@@ -749,15 +807,29 @@
       guesses: [],
       status: "playing",
       finalWord: null,
-      current: ""
+      current: "",
+      ghostCount: 0,
+      ghostTouched: false
     };
   }
 
-  function applyGuess(state, word) {
-    const response = responseFor(word, state.candidates, state.dateKey);
-    state.guesses.push({ word, pattern: response.pattern });
-    state.candidates = response.group;
+  function hintsCompatible(word, guesses) {
+    for (const guess of guesses) {
+      if (patternOf(guess.word, word) !== guess.pattern) return false;
+    }
+    return true;
+  }
 
+  function candidatesForRecords(records) {
+    let list = CANDIDATE_WORDS.slice();
+    for (const record of records) {
+      list = list.filter((candidate) => patternOf(record.word, candidate) === record.pattern);
+      if (!list.length) break;
+    }
+    return list;
+  }
+
+  function finishGuess(state, word) {
     if (state.candidates.length === 1 && word === state.candidates[0]) {
       state.status = "won";
       state.finalWord = word;
@@ -765,15 +837,43 @@
       state.status = "lost";
       state.finalWord = null;
     }
+  }
+
+  function applyPattern(state, word, pattern) {
+    state.guesses.push({ word, pattern });
+    state.candidates = state.candidates.filter(
+      (candidate) => patternOf(word, candidate) === pattern
+    );
+    finishGuess(state, word);
+  }
+
+  function applyGuess(state, word) {
+    const response = responseFor(
+      word,
+      state.candidates,
+      state.dateKey,
+      state.guesses.length === 0
+    );
+    applyPattern(state, word, response.pattern);
     return response;
   }
 
   function replayState(state, guesses) {
     if (!Array.isArray(guesses) || guesses.length > MAX_GUESSES) return false;
-    for (const word of guesses) {
+    for (const entry of guesses) {
       if (state.status !== "playing") return false;
+      if (typeof entry === "string") {
+        if (!WORD_SET.has(entry)) return false;
+        applyGuess(state, entry);
+        continue;
+      }
+      if (!entry || typeof entry !== "object") return false;
+      const word = entry.word;
+      const pattern = entry.pattern;
       if (typeof word !== "string" || !WORD_SET.has(word)) return false;
-      applyGuess(state, word);
+      if (!Number.isInteger(pattern) || pattern < 0 || pattern > 242) return false;
+      applyPattern(state, word, pattern);
+      if (state.candidates.length === 0) return false;
     }
     return true;
   }
@@ -787,10 +887,17 @@
 
   const now = new Date();
   const dateKey = todayKey();
-  const storageKey = "trotzwort-de-v1:" + dateKey;
+  const storageKey = "trotzwort-de-v2:" + dateKey;
   const helpSeenKey = "trotzwort-de-help-seen";
   const explainKey = "trotzwort-de-explain-mode";
+  const ghostKey = "trotzwort-de-ghost-mode";
   const statsKey = "trotzwort-de-stats-v1";
+  const GHOST_CHANCE = 0.35;
+  const GHOST_MIN_HIDDEN = 10000;
+  const GHOST_DELAY_MIN = 10000;
+  const GHOST_DELAY_MAX = 20000;
+  const GHOST_IDLE_MS = 30000;
+  const GHOST_MAX_PER_GAME = 2;
 
   function loadExplain() {
     try {
@@ -802,21 +909,202 @@
 
   let explainMode = loadExplain();
 
+  function loadGhost() {
+    try {
+      const stored = localStorage.getItem(ghostKey);
+      return stored === null ? true : stored === "1";
+    } catch (e) {
+      return true;
+    }
+  }
+
+  let ghostMode = loadGhost();
+
   function loadSaved() {
     try {
       const raw = localStorage.getItem(storageKey);
-      if (!raw) return [];
+      if (!raw) return { guesses: [], ghostCount: 0, ghostTouched: false };
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (e) {
-      return [];
-    }
+      if (Array.isArray(parsed)) {
+        return { guesses: parsed, ghostCount: 0, ghostTouched: false };
+      }
+      if (parsed && Array.isArray(parsed.guesses)) {
+        return {
+          guesses: parsed.guesses,
+          ghostCount: Number.isInteger(parsed.ghostCount) ? parsed.ghostCount : 0,
+          ghostTouched: !!parsed.ghostTouched
+        };
+      }
+    } catch (e) {}
+    return { guesses: [], ghostCount: 0, ghostTouched: false };
   }
 
   function save() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(state.guesses.map((g) => g.word)));
+      localStorage.setItem(storageKey, JSON.stringify({
+        version: 2,
+        ghostCount: state.ghostCount || 0,
+        ghostTouched: !!state.ghostTouched,
+        guesses: state.guesses.map((g) => ({ word: g.word, pattern: g.pattern }))
+      }));
     } catch (e) {}
+  }
+
+  let ghostAway = null;
+  let ghostIdleTimer = 0;
+  let ghostIdle = false;
+  let lastGhostActivity = 0;
+
+  function ghostAlternatives(digit) {
+    if (digit === 0) return [1];
+    if (digit === 2) return [1];
+    return [0, 2];
+  }
+
+  function ghostSizeAcceptable(oldSize, nextSize, force) {
+    if (nextSize < 2) return false;
+    // Der Testschalter darf bewusst deutlich eingreifen; im Hintergrund
+    // bleibt die Veränderung dagegen in einem unauffälligen Größenband.
+    if (force) return true;
+    if (explainMode) {
+      return nextSize >= Math.max(2, Math.floor(oldSize * 0.75)) &&
+             nextSize <= Math.max(oldSize + 6, Math.ceil(oldSize * 1.25));
+    }
+    return nextSize >= Math.max(2, Math.floor(oldSize * 0.4)) &&
+           nextSize <= Math.max(oldSize + 20, Math.ceil(oldSize * 2.5));
+  }
+
+  function tamperHint(force) {
+    if (state.status !== "playing" || state.guesses.length < 2) return 0;
+    if (todayKey() !== dateKey) return 0;
+    if (!force) {
+      if (!ghostMode) return 0;
+      if (state.ghostCount >= GHOST_MAX_PER_GAME) return 0;
+    }
+
+    const oldSize = state.candidates.length;
+    const mutations = [];
+    // Nur ältere Hinweise verändern; der letzte bleibt unangetastet.
+    for (let gi = 0; gi < state.guesses.length - 1; gi++) {
+      const record = state.guesses[gi];
+      const digits = patternDigits(record.pattern);
+      const others = state.guesses.filter((_, index) => index !== gi);
+      const base = candidatesForRecords(others);
+      if (!base.length) continue;
+      for (let pos = 0; pos < 5; pos++) {
+        for (const nextDigit of ghostAlternatives(digits[pos])) {
+          const nextDigits = digits.slice();
+          nextDigits[pos] = nextDigit;
+          const nextPattern = patternFromDigits(nextDigits);
+          if (nextPattern === record.pattern) continue;
+          const nextCandidates = base.filter(
+            (candidate) => patternOf(record.word, candidate) === nextPattern
+          );
+          if (!ghostSizeAcceptable(oldSize, nextCandidates.length, force)) continue;
+          mutations.push({ gi, pattern: nextPattern, candidates: nextCandidates });
+        }
+      }
+    }
+    if (!mutations.length) return 0;
+
+    const pick = mutations[Math.floor(Math.random() * mutations.length)];
+    state.guesses[pick.gi].pattern = pick.pattern;
+    state.candidates = pick.candidates;
+    state.ghostTouched = true;
+    // Der Testschalter verbraucht bewusst kein Budget der echten Pausen-Eingriffe.
+    if (!force) state.ghostCount = (state.ghostCount || 0) + 1;
+    showGhostTell();
+    save();
+    render();
+    updateHud();
+    console.info(force
+      ? "[Trotzwort] Ghostmode-Test: Ein früherer Hinweis wurde verändert."
+      : "[Trotzwort] Ein früherer Hinweis wurde unbemerkt leicht verändert.");
+    return 1;
+  }
+
+  function ghostReady() {
+    return ghostMode && state.status === "playing" &&
+      state.guesses.length >= 2 &&
+      state.ghostCount < GHOST_MAX_PER_GAME &&
+      todayKey() === dateKey;
+  }
+
+  function isGhostAway() {
+    return document.hidden || !document.hasFocus() || ghostIdle;
+  }
+
+  function startGhostAway(source) {
+    if (ghostAway) {
+      if (ghostAway.source === "idle" && source !== "idle") ghostAway.source = source;
+      return;
+    }
+    if (!ghostReady()) return;
+    ghostAway = {
+      source,
+      since: Date.now(),
+      armed: Math.random() < GHOST_CHANCE,
+      tampered: false,
+      timer: 0
+    };
+    if (!ghostAway.armed) return;
+    const delay = GHOST_DELAY_MIN +
+      Math.floor(Math.random() * (GHOST_DELAY_MAX - GHOST_DELAY_MIN + 1));
+    ghostAway.timer = setTimeout(() => {
+      if (!ghostAway) return;
+      ghostAway.timer = 0;
+      if (!isGhostAway()) return;
+      if (tamperHint(false)) ghostAway.tampered = true;
+    }, delay);
+  }
+
+  function endGhostAway() {
+    if (!ghostAway) return;
+    const period = ghostAway;
+    ghostAway = null;
+    if (period.timer) clearTimeout(period.timer);
+    if (!period.armed || period.tampered) return;
+    // Beim Inaktivitäts-Timer zählt nur die Zeit, in der wirklich niemand
+    // interagiert hat; beim Zurückkommen wird nicht nachträglich getampert.
+    if (period.source === "idle") return;
+    if (Date.now() - period.since < GHOST_MIN_HIDDEN) return;
+    if (!ghostReady()) return;
+    tamperHint(false);
+  }
+
+  function resetGhostIdle() {
+    clearTimeout(ghostIdleTimer);
+    ghostIdleTimer = 0;
+    if (!ghostReady()) return;
+    if (document.hidden || !document.hasFocus()) return;
+    ghostIdleTimer = setTimeout(() => {
+      ghostIdleTimer = 0;
+      if (!ghostReady()) return;
+      if (document.hidden || !document.hasFocus()) return;
+      ghostIdle = true;
+      startGhostAway("idle");
+    }, GHOST_IDLE_MS);
+  }
+
+  function noteGhostActivity() {
+    const now = Date.now();
+    if (!ghostIdle && now - lastGhostActivity < 1000) return;
+    lastGhostActivity = now;
+    ghostIdle = false;
+    if (!isGhostAway()) endGhostAway();
+    resetGhostIdle();
+  }
+
+  function cancelGhostTimer() {
+    if (ghostAway && ghostAway.timer) clearTimeout(ghostAway.timer);
+    ghostAway = null;
+    clearTimeout(ghostIdleTimer);
+    ghostIdleTimer = 0;
+    ghostIdle = false;
+  }
+
+  function showGhostTell() {
+    ghostTell.hidden = false;
   }
 
   function dayNumber(key) {
@@ -933,9 +1221,14 @@
 
   let state = createState(dateKey);
   const saved = loadSaved();
-  if (saved.length && !replayState(state, saved)) {
-    state = createState(dateKey);
-    try { localStorage.removeItem(storageKey); } catch (e) {}
+  if (saved.guesses.length) {
+    if (replayState(state, saved.guesses)) {
+      state.ghostCount = saved.ghostCount;
+      state.ghostTouched = saved.ghostTouched;
+    } else {
+      state = createState(dateKey);
+      try { localStorage.removeItem(storageKey); } catch (e) {}
+    }
   }
 
   const boardEl = document.getElementById("board");
@@ -957,6 +1250,11 @@
   const settingsClose = document.getElementById("settingsClose");
   const settingsDone = document.getElementById("settingsDone");
   const explainToggle = document.getElementById("explainToggle");
+  const ghostToggle = document.getElementById("ghostToggle");
+  const ghostTestWrap = document.getElementById("ghostTestWrap");
+  const ghostTestBtn = document.getElementById("ghostTest");
+  const ghostTestStatus = document.getElementById("ghostTestStatus");
+  const ghostTell = document.getElementById("ghostTell");
   const footerInfo = document.getElementById("footerInfo");
   const helpAllCount = document.getElementById("helpAllCount");
   const helpCandCount = document.getElementById("helpCandCount");
@@ -1144,6 +1442,11 @@
       shakeRow(row);
       return;
     }
+    if (!hintsCompatible(guess, state.guesses)) {
+      setMessage("Widerspricht den bisherigen Hinweisen.", true);
+      shakeRow(row);
+      return;
+    }
 
     setMessage("");
     applyGuess(state, guess);
@@ -1151,6 +1454,8 @@
     save();
     render({ animateRow: row });
     updateHud();
+    if (state.status === "playing") resetGhostIdle();
+    else cancelGhostTimer();
     if (state.status === "playing" && explainMode && state.candidates.length === 1) {
       setMessage("Nur noch ein Kandidat – gib ihn jetzt ein.");
     }
@@ -1346,7 +1651,10 @@
     if (event.target === statsEl) closeModal(statsEl);
   });
 
-  settingsBtn.addEventListener("click", () => openModal(settingsEl, settingsClose));
+  settingsBtn.addEventListener("click", () => {
+    ghostTestStatus.textContent = "";
+    openModal(settingsEl, settingsClose);
+  });
   settingsClose.addEventListener("click", () => closeModal(settingsEl));
   settingsDone.addEventListener("click", () => closeModal(settingsEl));
   settingsEl.addEventListener("click", (event) => {
@@ -1363,6 +1671,27 @@
     setMessage(explainMode ? "Erweiterte Hinweise aktiviert." : "Erweiterte Hinweise deaktiviert.");
   });
 
+  ghostToggle.addEventListener("change", () => {
+    ghostMode = ghostToggle.checked;
+    try {
+      localStorage.setItem(ghostKey, ghostMode ? "1" : "0");
+    } catch (e) {}
+    ghostTestWrap.hidden = !ghostMode;
+    ghostTestStatus.textContent = "";
+    if (ghostMode) resetGhostIdle();
+    else cancelGhostTimer();
+    setMessage(ghostMode ? "Unfaire Pausen-Hinweise aktiviert." : "Unfaire Pausen-Hinweise deaktiviert.");
+    if (ghostMode) console.info("[Trotzwort] Pausen-Hinweise aktiviert.");
+  });
+
+  ghostTestBtn.addEventListener("click", () => {
+    const changed = tamperHint(true);
+    ghostTestStatus.textContent = changed
+      ? "Ein früherer Hinweis wurde verändert."
+      : "Kein passender Hinweis gefunden – dafür braucht es mindestens zwei Versuche und mehrere Kandidaten.";
+    if (changed) setMessage("Ghostmode: Ein Hinweis wurde verändert.");
+  });
+
   resetStatsBtn.addEventListener("click", () => {
     if (!window.confirm("Statistik wirklich zurücksetzen?")) return;
     try {
@@ -1375,11 +1704,43 @@
     if (!document.hidden && todayKey() !== dateKey) location.reload();
   });
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(ghostIdleTimer);
+      ghostIdleTimer = 0;
+      startGhostAway("hidden");
+    } else {
+      if (!isGhostAway()) endGhostAway();
+      resetGhostIdle();
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    clearTimeout(ghostIdleTimer);
+    ghostIdleTimer = 0;
+    startGhostAway("blur");
+  });
+
+  window.addEventListener("focus", () => {
+    if (!isGhostAway()) endGhostAway();
+    resetGhostIdle();
+  });
+
+  for (const eventName of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) {
+    document.addEventListener(eventName, noteGhostActivity, { passive: true });
+  }
+
+  ghostToggle.checked = ghostMode;
+  ghostTestWrap.hidden = !ghostMode;
   applyExplainMode();
   render();
+  if (state.ghostTouched) showGhostTell();
   if (state.status !== "playing") {
     recordResult();
     showResult();
+    cancelGhostTimer();
+  } else {
+    resetGhostIdle();
   }
 
   try {
